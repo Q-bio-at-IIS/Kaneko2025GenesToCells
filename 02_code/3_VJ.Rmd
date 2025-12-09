@@ -1,0 +1,260 @@
+---
+title: "VJ"
+output: html_notebook
+---
+
+```{r}
+library(here)
+library(tidyverse)
+library(gtools)
+```
+
+```{r}
+file_name <- "3_VJ_"
+data_path <- here("01_data/")
+lib_path <- here("02_code/lib/")
+fig_path <- here("03_fig/", file_name)
+
+for (file_name in list.files(lib_path)) {
+  paste0(lib_path, file_name) %>% source  
+}
+```
+
+Read data
+```{r}
+paste0(data_path, "sctabs_in.Rds") %>% readRDS -> sctabs_in
+```
+
+Convert to proportion
+```{r}
+ratio_tidys <- list()
+
+c <- "a"
+sctabs_in[[c]] %>% mutate_at(conds, calc_ratio) %>% select(append(conds, c("CDR3","V", "J"))) %>% gather(cond, ratio, -CDR3, -V, -J) %>% filter(ratio != 0 ) -> ratio_tidys[[c]]
+```
+
+
+Add a rank column
+```{r}
+calc_ranking <- function(x) rank(-x, ties.method = "first")
+ratio_tidys[[c]] %>% group_by(cond) %>% mutate(rank = calc_ranking(ratio)) %>% ungroup -> ratio_tidys[[c]]
+```
+
+Add condition columns
+```{r}
+ratio_tidys[[c]] %>% add_cond_columns(conds) -> ratio_tidys[[c]]
+```
+
+```{r}
+sctabs_in[["a"]] %>% mutate(V = str_extract(V, "TRAV\\d+"), J = str_extract(J, "TRAJ\\d+")) %>% 
+  group_by(V, J) %>% summarize_at(conds, sum) %>% ungroup %>% 
+   mutate_at(conds, calc_ratio) %>% 
+  pivot_longer(conds, names_to="cond", values_to="ratio") %>%
+  add_cond_columns(conds) %>%
+  group_by(day, type, group, V, J) %>% summarise(mean_ratio = mean(ratio)) %>% ungroup() %>%
+  pivot_wider(names_from = day, names_glue = "Day_{.name}", values_from = mean_ratio) -> tab_summarised_mean_vj_by_day
+```
+
+```{r}
+tab_summarised_mean_vj_by_day %>% mutate(across(starts_with("Day"), ~ . / Day_0)) %>% pivot_longer(starts_with("Day"), names_to="day", values_to = "mean_rel_ratio") %>% mutate(day = as.integer(str_extract(day, "\\d+"))) -> tab_rel_summ_mean_ratio_vj
+```
+
+
+```{r}
+tab_rel_summ_mean_ratio_vj %>% mutate(
+  J = ordered(J, levels = tab_rel_summ_mean_ratio_vj$J %>% unique() %>% mixedsort()),
+  V = ordered(V, levels = tab_rel_summ_mean_ratio_vj$V %>% unique() %>% mixedsort()),  
+                                      ) -> tab_rel_summ_mean_ratio_vj
+```
+
+## Relation between position
+
+```{r}
+tab_rel_summ_mean_ratio_vj %>% mutate(day_plot = paste("Day ", day)) -> tab_rel_summ_mean_ratio_vj 
+tab_rel_summ_mean_ratio_vj %>% mutate(type_plot = str_replace(type, "^SP$", "CD4+SP")) -> tab_rel_summ_mean_ratio_vj
+```
+
+```{r}
+tab_rel_summ_mean_ratio_vj %>% mutate(type_plot = factor(type_plot, levels = c("DP", "CD4+SP"), ordered = TRUE)) -> tab_rel_summ_mean_ratio_vj
+```
+
+
+```{r}
+
+tab_rel_summ_mean_ratio_vj %>% filter(!is.na(mean_rel_ratio), !is.infinite(mean_rel_ratio), !is.nan(mean_rel_ratio), day %in% c(19, 30, 42), group == 2) %>% .$mean_rel_ratio %>% max() -> color_val_max
+color_val_1 <- (log1p(1) - log1p(0)) / (log1p(color_val_max) - log1p(0))
+
+# Define the color gradient
+colors <- c("#990000","#ff0000", "#ffffff", "#0000ff", "#000099")
+color_values <- c(0, color_val_1*0.5, color_val_1, color_val_1*1.8, 1)
+
+tab_rel_summ_mean_ratio_vj %>% filter(!is.na(mean_rel_ratio), !is.infinite(mean_rel_ratio), !is.nan(mean_rel_ratio), day %in% c(19, 30, 42), group == 2)  %>%
+  ggplot(aes(x = J, y = V, fill = mean_rel_ratio)) + 
+  geom_tile() + 
+  facet_grid(ordered(type_plot, levels = c("DP", "CD4+SP"))  ~ day_plot) + 
+  theme(axis.text.x = element_text(angle = 90, size=10), axis.text.y = element_text(size=10), 
+        text = element_text(size = 20), 
+        legend.position = "top", legend.justification = c("left", "top"),
+        panel.spacing = unit(1, "lines") ) + 
+  labs(fill='Mean relative proportion') + 
+  scale_fill_gradientn(colours =  colors, values = color_values, trans = "log1p", breaks = c(0, 1, floor(color_val_max))) + 
+  geom_text(
+    data = data.frame(
+      J = c(4, 40),
+      V = c(22.5, 22.5),
+      label = c("Distal (3')", "Proximal (5')"),
+      type_plot = c("CD4+SP", "CD4+SP"),
+      day_plot = c("Day  19", "Day  19")
+    ),
+    aes(x = J, y = V,label = label),
+    inherit.aes = FALSE
+  ) +
+  geom_text(
+    data = data.frame(
+      J = c(45.5, 45.5),
+      V = c(3, 18),
+      label = c("Distal (5')", "Proximal (3')"),
+      type_plot = c("CD4+SP", "CD4+SP"),
+      day_plot = c("Day  19", "Day  19")
+    ),
+    aes(x = J, y = V,label = label),
+    angle = 90,
+    inherit.aes = FALSE
+  ) +
+  coord_cartesian(ylim=c(1,21), xlim=c(1, 44), clip = "off")
+
+
+paste0(fig_path, "a_vj_rel_ratio_diff_corr_grad.pdf") %>% ggsave(height = 7, width = 16, units = "in")
+```
+
+## Compare VJ with iNKT
+
+```{r}
+commonality_grp2_tabs <- list()
+sctabs_in[[c]] %>% mutate_at(conds, ~ to_zeroone(.) ) %>% 
+    mutate(
+      common_n_all = reduce(select(., conds[str_detect(conds,"_a")]), `+`),
+      common_n_day0 = reduce(select(., conds[str_detect(conds,"Day0.+_a")]), `+`),
+      common_n_sp = reduce(select(., conds[str_detect(conds, "SP_a")]), `+`),
+      common_n_dp = reduce(select(., conds[str_detect(conds, "DP_a")]), `+`)
+      )  %>% select(c("V","J","CDR3","common_n_all", "common_n_day0", "common_n_sp", "common_n_dp")) -> commonality_grp2_tabs[[c]]
+```
+
+```{r}
+ratio_tidys$a %>% group_by(V, J, CDR3, day, type, group) %>% summarise(mean_ratio = mean(ratio)) -> ratio_tidy_vjcdr3s_mean
+```
+
+```{r}
+sctabs_in$a　 %>% mutate(across(all_of(conds), to_zeroone)) %>% mutate(
+  Day0_DP_a =  reduce(select(., conds[str_detect(conds,"Day0_DP_a")]), `+`) > 0,
+  Day0_SP_a =  reduce(select(., conds[str_detect(conds,"Day0_SP_a")]), `+`) > 0,
+  Day7_DP_a =  reduce(select(., conds[str_detect(conds,"Day7_DP_a")]), `+`) > 0,
+  Day7_SP_a =  reduce(select(., conds[str_detect(conds,"Day7_SP_a")]), `+`) > 0,
+  Day13_DP_a =  reduce(select(., conds[str_detect(conds,"Day13_DP_a")]), `+`) > 0,
+  Day13_SP_a =  reduce(select(., conds[str_detect(conds,"Day13_SP_a")]), `+`) > 0,
+  Day19_DP_a =  reduce(select(., conds[str_detect(conds,"Day19_DP_a")]), `+`) > 0,
+  Day19_SP_a =  reduce(select(., conds[str_detect(conds,"Day19_SP_a")]), `+`) > 0,
+  Day30_DP_a =  reduce(select(., conds[str_detect(conds,"Day30_DP_a")]), `+`) > 0,
+  Day30_SP_a =  reduce(select(., conds[str_detect(conds,"Day30_SP_a")]), `+`) > 0,
+  Day42_DP_a =  reduce(select(., conds[str_detect(conds,"Day42_DP_a")]), `+`) > 0,  
+  Day42_SP_a =  reduce(select(., conds[str_detect(conds,"Day42_SP_a")]), `+`) > 0
+) %>% filter((Day0_DP_a & Day7_DP_a &  Day13_DP_a &  Day19_DP_a &  Day30_DP_a &  Day42_DP_a) |  (Day0_SP_a & Day7_SP_a & Day13_SP_a &  Day19_SP_a &  Day30_SP_a &  Day42_SP_a) ) %>% select(V, J, CDR3) -> seq_at_least_one_each_day_a
+```
+
+
+
+```{r}
+ratio_tidy_vjcdr3s_mean %>% left_join(commonality_grp2_tabs$a, by=c("V", "J", "CDR3")) -> ratio_tidy_vjcdr3s_mean
+ratio_tidy_vjcdr3s_mean %>% inner_join(seq_at_least_one_each_day_a, by=c("V", "J", "CDR3")) %>% filter(group=="2") -> ratio_tidy_vjcdr3s_mean_one_each_day
+```
+
+```{r}
+ratio_tidy_vjcdr3s_mean_one_each_day %>% pivot_wider(names_from = day, names_glue="Day_{.name}" ,values_from = mean_ratio) %>% filter(!is.na(Day_0)) %>% mutate(across(starts_with("Day"), ~ . / Day_0)) %>% pivot_longer(starts_with("Day"), names_to = "day", values_to = "mean_rel_ratio") %>% mutate(day = as.integer(str_extract(day, "\\d+"))) -> ratio_tidy_vjcdr3s_relative_mean_one_each_day
+```
+
+
+fluctuating_vjs : distal VJ pairs that are observed at all of day 0, 19, 30, 42
+
+```{r}
+tab_rel_summ_mean_ratio_vj %>% select(-c("day_plot", "type_plot")) %>% pivot_wider(names_from = day, values_from = mean_rel_ratio, names_prefix = "Day_") %>% filter(group == "2", V <= "TRAV5", J <= "TRAJ7",  Day_0 >0, Day_19 > 0, Day_30 > 0, Day_42 > 0) -> fluctuating_vjs
+# Day_0 > 0, Day_7 > 0, Day_13 > 0,
+# 
+fluctuating_vjs
+```
+
+```{r}
+tab_rel_summ_mean_ratio_vj %>% select(-c("day_plot", "type_plot")) %>% pivot_wider(names_from = day, values_from = mean_rel_ratio, names_prefix = "Day_") %>% filter(group == "2", V == "TRAV11", J == "TRAJ18") -> inkt_vjs
+```
+
+
+
+```{r}
+ratio_tidy_vjcdr3s_relative_mean_one_each_day %>% mutate(type_plot = str_replace(type, "^SP$", "CD4+SP"), color_label = "iNKT sequence") -> ratio_tidy_vjcdr3s_relative_mean_one_each_day
+tab_rel_summ_mean_ratio_vj %>% mutate(type_plot = str_replace(type, "^SP$", "CD4+SP"), color_label = "Distal VJ pair") -> tab_rel_summ_mean_ratio_vj 
+```
+
+
+tab_rel_summ_mean_ratio_vj: Tidied data of average of rate of change at each time point from day 0
+```{r}
+tab_rel_summ_mean_ratio_vj %>%
+  mutate(color_label = ifelse(V == "TRAV11" & J == "TRAJ18", "iNKT VJ pair", color_label)) -> tab_rel_summ_mean_ratio_vj
+```
+
+```{r}
+bind_rows(fluctuating_vjs, inkt_vjs) -> fluc_and_inkt_vjs
+```
+
+
+```{r}
+tab_rel_summ_mean_ratio_vj %>% filter(group == "2", !is.na(mean_rel_ratio), mean_rel_ratio > 0, day >= 19, color_label %in% c("iNKT sequence", "Distal VJ pair")) %>% semi_join(fluc_and_inkt_vjs, by = c("V", "J", "type")) %>% 
+  ggplot(aes(x = day, y = mean_rel_ratio, group = interaction(V, J), color = color_label)) + geom_line() + 
+  geom_line(data = filter(ratio_tidy_vjcdr3s_relative_mean_one_each_day, V == "TRAV11D", J == "TRAJ18", CDR3 == "CVVGDRGSALGRLHF", group =="2", day >= 19), aes(x = day, y = mean_rel_ratio, color = color_label)) +
+  facet_grid(. ~ type_plot) +
+  scale_y_log10(labels = scales::trans_format("log10", scales::math_format(10^.x))) + 
+  scale_x_continuous(breaks = c(19, 30, 42)) + 
+  theme_bw() +  # set the background theme
+  theme(panel.grid.minor = element_blank()) + # remove the minor lines
+  labs(x = "Days after irradiation", y = "Mean relative ratio to pre-irradiation [%]", color="") 
+paste0(fig_path, "vj_far_oscillation_with_iNKT.pdf") %>% ggsave(height = 3, width = 6, units = "in")
+```
+
+## Compare with MAIT
+
+```{r}
+tab_rel_summ_mean_ratio_vj %>% filter(V=="TRAV1"& J=="TRAJ33" & group=="2" & !is.na(mean_rel_ratio)) %>% mutate(color_label = "MAIT VJ pair") -> tab_rel_summ_mean_ratio_vj_mait
+
+ratio_tidy_vjcdr3s_relative_mean_one_each_day %>% filter(V == "TRAV11D", J == "TRAJ18", CDR3 == "CVVGDRGSALGRLHF", group =="2") %>% ungroup() %>% select(c("day", "mean_rel_ratio", "color_label", "type_plot")) %>% rbind(select(tab_rel_summ_mean_ratio_vj_mait, c("day", "mean_rel_ratio", "color_label", "type_plot"))) -> tab_rel_summ_mean_ratio_vj_mait_plot
+```
+
+
+
+```{r}
+constant_c <- 0.001
+
+log_plus_c_trans <- scales::trans_new(
+  name = "log_plus_c",
+  transform = function(x) log10(x + constant_c),
+  inverse = function(x) 10^x - constant_c,
+  domain = c(-constant_c + .Machine$double.eps, Inf) # from -c to infinity
+)
+
+desired_breaks_original <- c(0, 1,10, 100) 
+
+
+tab_rel_summ_mean_ratio_vj_mait_plot %>%
+  ggplot(aes(x=day, y=mean_rel_ratio, color=color_label)) +
+  geom_line() +
+  facet_grid(~type_plot) +
+  scale_y_continuous(
+    trans = log_plus_c_trans, # Log transform with adding constant,
+    breaks = desired_breaks_original,
+    labels = desired_breaks_original
+  ) +
+  labs(x = "Days after irradiation", y = paste0("Mean relative ratio to pre-irradiation [%]"), color="") +
+  theme_bw() +  # set the background theme
+  theme(panel.grid.minor = element_blank())  # remove the minor lines
+
+paste0(base_path, "03_fig/S2_MAIT.pdf") %>% ggsave(height = 3, width = 6, units = "in")
+```
+
+

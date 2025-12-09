@@ -1,0 +1,30 @@
+# R / RStudio
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+.Rplots.pdf
+
+# R package build / check
+*.tar.gz
+.Rcheck/
+
+# renv (keep renv.lock)
+renv/library/
+renv/python/
+
+# packrat
+packrat/lib/
+
+# Logs and caches
+*.log
+__pycache__/
+
+# macOS
+.DS_Store
+
+# IDEs
+.vscode/
+
+03_fig/
+

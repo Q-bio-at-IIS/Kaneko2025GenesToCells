@@ -1,0 +1,1 @@
+calc_ratio <- function(x) x / sum(x)

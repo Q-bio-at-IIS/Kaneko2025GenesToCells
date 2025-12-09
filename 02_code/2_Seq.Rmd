@@ -1,0 +1,250 @@
+---
+title: "Sequencing"
+output: html_notebook
+---
+
+```{r}
+library(here)
+library(tidyverse)
+```
+
+```{r}
+file_name <- "2_Seq_"
+data_path <- here("01_data/")
+lib_path <- here("02_code/lib/")
+fig_path <- here("03_fig/", file_name)
+for (file_name in list.files(lib_path)) {
+  paste0(lib_path, file_name) %>% source  
+}
+```
+
+
+Read data
+```{r}
+paste0(data_path, "sctabs_in.Rds") %>% readRDS -> sctabs_in
+```
+
+
+Convert to proportion
+```{r}
+ratio_tidys <- list()
+
+c <- "a"
+sctabs_in[[c]] %>% mutate_at(conds, calc_ratio) %>% select(append(conds, c("CDR3","V", "J"))) %>% gather(cond, ratio, -CDR3, -V, -J) %>% filter(ratio != 0 ) -> ratio_tidys[[c]]
+```
+
+
+Add rank column
+```{r}
+calc_ranking <- function(x) rank(-x, ties.method = "first")
+ratio_tidys[[c]] %>% group_by(cond) %>% mutate(rank = calc_ranking(ratio)) %>% ungroup -> ratio_tidys[[c]]
+```
+
+Add condition columns
+```{r}
+ratio_tidys[[c]] %>% add_cond_columns(conds) -> ratio_tidys[[c]]
+```
+
+Calculate average
+```{r}
+ratio_tidys$a %>% group_by(V, J, CDR3, day, type, group) %>% summarise(mean_ratio = mean(ratio)) -> ratio_tidy_vjcdr3s_mean
+```
+
+Extract data to compare with FACS
+```{r}
+ratio_tidy_vjcdr3s_mean %>% filter(group == '2', CDR3 == "CVVGDRGSALGRLHF", V=="TRAV11D", J=="TRAJ18") -> ratio_tidy_vjcdr3s_mean_inkt
+
+ratio_tidy_vjcdr3s_mean_inkt %>% mutate(step = str_replace(type, "^SP$", "CD4SP")) -> ratio_tidy_vjcdr3s_mean_inkt
+ratio_tidys$a %>% mutate(step = str_replace(type, "^SP$", "CD4SP")) -> ratio_tidys$a
+```
+
+
+
+Read FACS data, tidy, and calculate average
+```{r}
+paste0(data_path, "iNKT_formatted.csv") %>% read_csv() -> data_facs_all
+colnames(data_facs_all) -> cell_types
+cell_types[(cell_types != "Day") & (cell_types != "sample") & (cell_types != "irradiated")] -> cell_types
+
+data_facs_all %>% pivot_longer(cols = all_of(cell_types)) -> data_facs_tidy_all
+data_facs_tidy_all %>% mutate(step = str_extract(name, "(DN|DP|CD4SP|CD8SP|Total)")) %>% mutate(nkt = str_detect(name, "NKT")) -> data_facs_tidy_all
+
+data_facs_tidy_all %>% group_by(Day, name, step, nkt, irradiated) %>% summarise(mean_val = mean(value)) %>% ungroup() -> data_facs_tidy_mean_all
+```
+
+
+Convert FACS data to proportion
+```{r}
+data_facs_all %>% mutate(`CD4SP NKT ratio` = `CD4SP NKT` / `CD4SP`, `DP NKT ratio` = `DP NKT` / `DP`, `DN NKT ratio` = `DN NKT` / `DN`) %>% select(c("Day", "sample", "irradiated", "CD4SP NKT ratio", "DN NKT ratio", "DP NKT ratio")) -> data_facs_all_ratio
+colnames(data_facs_all_ratio) -> cell_types_ratio
+cell_types_ratio[(cell_types_ratio != "Day") & (cell_types_ratio != "sample") & (cell_types_ratio != "irradiated")] -> cell_types_ratio
+data_facs_all_ratio %>% pivot_longer(cols = all_of(cell_types_ratio)) -> data_facs_tidy_all_ratio
+data_facs_tidy_all_ratio %>% mutate(step = str_extract(name, "(DN|DP|CD4SP|CD8SP|Total)")) %>% mutate(nkt = str_detect(name, "NKT")) -> data_facs_tidy_all_ratio
+data_facs_tidy_all_ratio %>% group_by(Day, name, step, nkt, irradiated) %>% summarise(mean_val = mean(value)) %>% ungroup() -> data_facs_tidy_mean_all_ratio
+```
+
+
+
+
+## Compare with FACS
+```{r}
+fig1_column <- c('day', 'type', 'val', 'meth')
+# Mean
+ratio_tidy_vjcdr3s_mean_inkt %>% ungroup() %>% mutate(val = mean_ratio, meth = 'Sequencing', type = ifelse(type == "SP", "CD4+SP", type)) %>% select(all_of(fig1_column)) -> ratio_mean_inkt_fig1
+
+data_facs_tidy_mean_all_ratio %>% filter(name %in%c('CD4SP NKT ratio', 'DP NKT ratio'), irradiated == TRUE) %>% 
+  mutate(meth = 'FACS', type = ifelse(step == "CD4SP", "CD4+SP", step), day = Day, val = mean_val) %>% select(all_of(fig1_column)) %>% 
+  full_join(ratio_mean_inkt_fig1, by = fig1_column) -> ratio_mean_inkt_fig1
+
+# Raw 
+ratio_tidys$a %>% filter(CDR3 == "CVVGDRGSALGRLHF", V=="TRAV11D", J=="TRAJ18", group=='2', ratio > 0) %>% mutate(val = ratio, type = ifelse(type == "SP", "CD4+SP", type), meth = 'Sequencing') %>% select(all_of(fig1_column)) -> ratio_inkt_fig1
+
+data_facs_tidy_all_ratio %>% filter(name %in% c('CD4SP NKT ratio', 'DP NKT ratio'), irradiated == TRUE) %>% mutate(day = Day, meth = 'FACS', type = ifelse(step == "CD4SP", "CD4+SP", step), val = value) %>% select(all_of(fig1_column)) %>% full_join(ratio_inkt_fig1, by = fig1_column) -> ratio_inkt_fig1
+```
+
+
+
+```{r}
+ratio_mean_inkt_fig1 %>% ggplot(aes(x = day, y = val, color = meth, group = meth)) + geom_line() + 
+  geom_point(data = ratio_inkt_fig1, aes(shape=meth)) +
+  facet_grid( ~ type) +
+  scale_y_log10(labels = scales::trans_format("log10", scales::math_format(10^.x))) +
+  scale_shape_manual(values=c(3, 1)) +  
+  labs(color='Method', shape='Method') +
+  xlab("Days after irradiation") + ylab("% of iNKT cells in thymocytes") +  
+  theme_bw() +  # set the background theme
+  theme(panel.grid.minor = element_blank()) # remove the minor lines
+paste0(fig_path, "1_compare_repertoire_seq_SP_DP.pdf") %>% ggsave(height = 3, width = 6, units = "in")
+```
+
+
+## Rank size distribution
+```{r}
+top_cdr3 <- "CVVGDRGSALGRLHF"
+ratio_tidys$a %>% filter(CDR3 == top_cdr3) -> top_cdr3_ratio
+top_cdr3_ratio %>% mutate(vj = (V == "TRAV11D" & J == "TRAJ18"), step_plot = ifelse(step == 'CD4SP', 'CD4+SP', step)) -> top_cdr3_ratio
+
+ratio_tidys$a %>% mutate(step_plot = ifelse(step == 'CD4SP', 'CD4+SP', step)) -> ratio_tidys$a 
+```
+
+
+
+```{r}
+ratio_tidys$a %>% filter(group == "2", sample == 1) %>% ggplot(aes(y=ratio, x=rank, group=cond, colour= as.ordered(day))) +
+  geom_line() + theme(text = element_text(size=12)) + facet_grid(. ~ step_plot, scale="free_x") +
+  geom_point(data=filter(top_cdr3_ratio, V=='TRAV11D', J == 'TRAJ18', sample == 1, group == "2"), 
+             aes(x=rank, y=ratio, shape=': Rank of iNKT cells'), size = 3) +
+ scale_x_log10(
+   breaks = c(1,10e2,10e4),
+  labels = scales::trans_format("log10", scales::math_format(10^.x))
+ ) +
+ scale_y_log10(
+  labels = scales::trans_format("log10", scales::math_format(10^.x))
+ ) + labs(x = "Rank", y="Proportion [%]", color = "Day", shape ='') +
+  theme_bw() +  # set the background theme
+  theme(panel.grid.minor = element_blank()) # remove the minor lines
+paste0(fig_path, "2_rank_size_a_sample_inktvj.pdf") %>% ggsave(height = 3, width = 6, units = "in")
+```
+
+## Compare iNKT sequence with public sequences
+
+```{r}
+commonality_grp2_tabs <- list()
+sctabs_in$a %>% mutate_at(all_of(conds), ~ to_zeroone(.) ) %>% 
+    mutate(
+      common_n_all = reduce(select(., conds[str_detect(conds,"_a")]), `+`),
+      common_n_day0 = reduce(select(., conds[str_detect(conds,"Day0.+_a")]), `+`),
+      common_n_sp = reduce(select(., conds[str_detect(conds, "SP_a")]), `+`),
+      common_n_dp = reduce(select(., conds[str_detect(conds, "DP_a")]), `+`)
+      )  %>% select(c("V","J","CDR3","common_n_all", "common_n_day0", "common_n_sp", "common_n_dp")) -> commonality_grp2_tabs[[c]]
+ratio_tidys[[c]] %>% filter(day == 0, group == 2) %>% left_join(commonality_grp2_tabs[[c]], by = c("V", "J", "CDR3")) -> ratio_tidy_grp2_common
+```
+
+
+```{r}
+sctabs_in$a　 %>% mutate_at(all_of(conds), ~ to_zeroone(.)) %>% mutate(
+  Day0_DP_a =  reduce(select(., conds[str_detect(conds,"Day0_DP_a")]), `+`) > 0,
+  Day0_SP_a =  reduce(select(., conds[str_detect(conds,"Day0_SP_a")]), `+`) > 0,
+  Day7_DP_a =  reduce(select(., conds[str_detect(conds,"Day7_DP_a")]), `+`) > 0,
+  Day7_SP_a =  reduce(select(., conds[str_detect(conds,"Day7_SP_a")]), `+`) > 0,
+  Day13_DP_a =  reduce(select(., conds[str_detect(conds,"Day13_DP_a")]), `+`) > 0,
+  Day13_SP_a =  reduce(select(., conds[str_detect(conds,"Day13_SP_a")]), `+`) > 0,
+  Day19_DP_a =  reduce(select(., conds[str_detect(conds,"Day19_DP_a")]), `+`) > 0,
+  Day19_SP_a =  reduce(select(., conds[str_detect(conds,"Day19_SP_a")]), `+`) > 0,
+  Day30_DP_a =  reduce(select(., conds[str_detect(conds,"Day30_DP_a")]), `+`) > 0,
+  Day30_SP_a =  reduce(select(., conds[str_detect(conds,"Day30_SP_a")]), `+`) > 0,
+  Day42_DP_a =  reduce(select(., conds[str_detect(conds,"Day42_DP_a")]), `+`) > 0,  
+  Day42_SP_a =  reduce(select(., conds[str_detect(conds,"Day42_SP_a")]), `+`) > 0
+) %>% filter((Day0_DP_a & Day7_DP_a &  Day13_DP_a &  Day19_DP_a &  Day30_DP_a &  Day42_DP_a) |  (Day0_SP_a & Day7_SP_a & Day13_SP_a &  Day19_SP_a &  Day30_SP_a &  Day42_SP_a) ) %>% select(V, J, CDR3) -> seq_at_least_one_each_day_a
+```
+
+
+```{r}
+ratio_tidy_vjcdr3s_mean %>% left_join(commonality_grp2_tabs$a, by=c("V", "J", "CDR3")) -> ratio_tidy_vjcdr3s_mean
+ratio_tidy_vjcdr3s_mean %>% inner_join(seq_at_least_one_each_day_a, by=c("V", "J", "CDR3")) %>% filter(group=="2") -> ratio_tidy_vjcdr3s_mean_one_each_day
+```
+
+
+
+
+```{r}
+ratio_tidy_vjcdr3s_mean_one_each_day %>% pivot_wider(names_from = day, names_glue="Day_{.name}" ,values_from = mean_ratio) %>% filter(!is.na(Day_0)) %>% mutate(across(starts_with("Day"), ~ . / Day_0)) %>% pivot_longer(starts_with("Day"), names_to = "day", values_to = "mean_rel_ratio") %>% mutate(day = as.integer(str_extract(day, "\\d+"))) -> ratio_tidy_vjcdr3s_relative_mean_one_each_day
+```
+
+
+
+
+```{r}
+sctabs_in$a %>% mutate_at(all_of(conds), ~ to_zeroone(.)) %>% mutate(
+  # Day0_DP_a : Boolean column. True when the sum of Day0_DP_a* columns is 2, which means the seq is found in all day 0 samples 
+  Day0_DP_a =  reduce(select(., conds[str_detect(conds,"Day0_DP_a")]), `+`) == 2,
+  Day7_DP_a =  reduce(select(., conds[str_detect(conds,"Day7_DP_a")]), `+`) > 0,
+  Day13_DP_a =  reduce(select(., conds[str_detect(conds,"Day13_DP_a")]), `+`) > 0,
+  Day19_DP_a =  reduce(select(., conds[str_detect(conds,"Day19_DP_a")]), `+`) > 0,
+  Day30_DP_a =  reduce(select(., conds[str_detect(conds,"Day30_DP_a")]), `+`) > 0,
+  Day42_DP_a =  reduce(select(., conds[str_detect(conds,"Day42_DP_a")]), `+`) > 0,  
+) %>% filter(Day0_DP_a & Day7_DP_a &  Day13_DP_a &  Day19_DP_a &  Day30_DP_a &  Day42_DP_a) %>% select(-one_of(conds)) -> seq_DP_at_least_one_except_day0
+
+sctabs_in$a　 %>% mutate_at(all_of(conds), ~ to_zeroone(.)) %>% mutate(
+  Day0_SP_a =  reduce(select(., conds[str_detect(conds,"Day0_SP_a")]), `+`) == 2,
+  Day7_SP_a =  reduce(select(., conds[str_detect(conds,"Day7_SP_a")]), `+`) > 0,
+  Day13_SP_a =  reduce(select(., conds[str_detect(conds,"Day13_SP_a")]), `+`) > 0,
+  Day19_SP_a =  reduce(select(., conds[str_detect(conds,"Day19_SP_a")]), `+`) > 0,
+  Day30_SP_a =  reduce(select(., conds[str_detect(conds,"Day30_SP_a")]), `+`) > 0,
+  Day42_SP_a =  reduce(select(., conds[str_detect(conds,"Day42_SP_a")]), `+`) > 0,  
+) %>% filter(Day0_SP_a & Day7_SP_a &  Day13_SP_a &  Day19_SP_a &  Day30_SP_a &  Day42_SP_a) %>% select(-one_of(conds)) -> seq_SP_at_least_one_except_day0
+```
+
+
+```{r}
+full_join(seq_DP_at_least_one_except_day0, seq_SP_at_least_one_except_day0, by = c("V", "J", "CDR3")) -> seq_at_least_one_except_day0
+```
+
+
+```{r}
+ratio_tidy_vjcdr3s_relative_mean_one_each_day %>% inner_join(seq_at_least_one_except_day0, by = c("V", "J", "CDR3")) %>%  mutate(is_iNKT = (CDR3 == "CVVGDRGSALGRLHF"&V=="TRAV11D"& J=="TRAJ18")) -> ratio_tidy_vjcdr3s_relative_mean_one_each_day_except_day0
+
+ratio_tidy_vjcdr3s_relative_mean_one_each_day_except_day0 %>% select(-starts_with("Day", ignore.case = FALSE), -starts_with("common")) %>% group_by(V, J, CDR3, type) %>% mutate(n_day = sum(!is.na(mean_rel_ratio) )) %>% filter(n_day == 6) -> ratio_tidy_vjcdr3s_relative_mean_one_each_day_except_day0
+```
+
+```{r}
+ratio_tidy_vjcdr3s_relative_mean_one_each_day_except_day0 %>% mutate(type = str_replace(type, "^SP$", "CD4+SP")) -> ratio_tidy_vjcdr3s_relative_mean_one_each_day_except_day0
+
+ratio_tidy_vjcdr3s_relative_mean_one_each_day_except_day0 %>% mutate(inkt_label = if_else(is_iNKT, "iNKT", "Public")) -> ratio_tidy_vjcdr3s_relative_mean_one_each_day_except_day0 
+```
+
+
+```{r}
+ratio_tidy_vjcdr3s_relative_mean_one_each_day_except_day0 %>% 
+  ggplot(aes(x = day, y=mean_rel_ratio, group = interaction(V, J, CDR3), color=inkt_label)) + 
+  geom_line(linewidth = 0.3) +
+  geom_line(filter(ratio_tidy_vjcdr3s_relative_mean_one_each_day_except_day0, is_iNKT, ),
+            mapping = aes(x = day, y=mean_rel_ratio, group = interaction(V, J, CDR3), color=inkt_label), linewidth=1) + # To draw a line of iNKT in from of others 
+  facet_grid( ~ type)  +
+  scale_y_log10(labels = scales::trans_format("log10", scales::math_format(10^.x)), breaks = c(10^-1, 1, 10, 10^2, 10^3)) + 
+  labs(x="Days after irradiation", y="Mean relative proportion", color="TRA seq.") +
+  theme_bw() +  # set the background theme
+  theme(panel.grid.minor = element_blank()) # remove the minor lines
+paste0(fig_path, "3_vjcdr3_mean_relative_ratio_dynamics_a_log_at_least_one_except_day0.pdf") %>% ggsave(height = 3, width = 6, units = "in")
+```
+

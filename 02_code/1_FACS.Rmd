@@ -1,0 +1,223 @@
+---
+title: "FACS"
+output: html_notebook
+---
+
+```{r}
+library(here)
+library(tidyverse)
+```
+
+```{r}
+file_name <- "1_FACS_"
+data_path <-here("01_data/")
+lib_path <- here("02_code/lib/")
+fig_path <- here("03_fig", file_name)
+```
+
+
+A function to convert p-values to corresponding signs in figures
+```{r}
+to_disp_pval <- function(pval){
+  if (0.05 <= pval) {
+    return("ns")
+  } else if (0.01 <= pval & pval < 0.05) {
+    return("*")
+  } else if (0.001 <= pval & pval < 0.01) {
+    return("**")
+  } else {
+    return("***")
+  }
+}
+to_disp_pval_v <- Vectorize(to_disp_pval)
+```
+
+
+Read data
+```{r}
+paste0(data_path, "iNKT_formatted.csv") %>% read_csv() -> data_facs_all
+```
+```{r}
+data_facs_all %>% count(Day, irradiated)
+```
+
+
+Tidy up data and calculate average
+```{r}
+colnames(data_facs_all) -> cell_types
+cell_types[(cell_types != "Day") & (cell_types != "sample") & (cell_types != "irradiated")] -> cell_types
+
+data_facs_all %>% pivot_longer(cols = all_of(cell_types)) -> data_facs_tidy_all
+data_facs_tidy_all %>% mutate(step = str_extract(name, "(DN|DP|CD4SP|CD8SP|Total)")) %>% mutate(nkt = str_detect(name, "NKT")) -> data_facs_tidy_all
+
+data_facs_tidy_all %>% group_by(Day, name, step, nkt, irradiated) %>% summarise(mean_val = mean(value)) %>% ungroup() -> data_facs_tidy_mean_all
+```
+
+
+Order of sub figures
+```{r}
+step_order <- c("CD4+SP", "DN", "DP", "CD8SP")
+```
+
+
+
+## Compare the number of thymocytes at each stage to its control
+t-Test
+```{r}
+data_facs_tidy_all %>% filter(name %in% c('DN', 'DP', 'CD4SP'), Day != 0) %>% group_by(Day, name) %>% summarise(p_value = t.test(log(value) ~ irradiated)$p.value) %>% mutate(p_disp = to_disp_pval_v(p_value)) -> df_p_val_irrad
+data_facs_tidy_mean_all %>% group_by(Day, name) %>% summarise(higher_mean = max(mean_val)) %>% right_join(df_p_val_irrad, by = c("Day", "name")) %>% mutate(disp_height = higher_mean * 2.8) -> df_p_val_irrad
+```
+
+```{r}
+data_facs_tidy_all %>% mutate(irad_plot = case_when(
+    irradiated == TRUE ~ "Irradiated",
+    irradiated == FALSE ~ "Control"
+  )) -> data_facs_tidy_all
+
+data_facs_tidy_mean_all %>% mutate(irad_plot = case_when(
+    irradiated == TRUE ~ "Irradiated",
+    irradiated == FALSE ~ "Control"
+  )) ->data_facs_tidy_mean_all
+
+```
+
+```{r}
+data_facs_tidy_all %>% mutate(name_plot = str_replace(name, "^CD4SP$", "CD4+SP")) %>% mutate(name_plot = factor(name_plot, levels=step_order, ordered = TRUE)) -> data_facs_tidy_all
+data_facs_tidy_mean_all %>% mutate(name_plot = str_replace(name, "^CD4SP$", "CD4+SP")) %>% mutate(name_plot = factor(name_plot, levels=step_order, ordered = TRUE)) -> data_facs_tidy_mean_all
+df_p_val_irrad %>% mutate(name_plot = str_replace(name, "^CD4SP$", "CD4+SP")) %>% mutate(name_plot = factor(name_plot, levels=step_order, ordered = TRUE)) -> df_p_val_irrad
+```
+
+
+```{r}
+data_facs_tidy_all %>% filter(name_plot %in% c('DN', 'DP', 'CD4+SP')) %>% ggplot(aes(x = Day, y = value)) +
+  geom_point(aes(color=irad_plot, shape=irad_plot)) + 
+  geom_line(data = filter(data_facs_tidy_mean_all, name_plot %in% c('DN', 'DP', 'CD4+SP')), aes(x = Day, y = mean_val, color=irad_plot)) +
+  scale_y_log10(labels = scales::trans_format("log10", scales::math_format(10^.x))) + 
+  facet_grid(. ~ name_plot) +   
+  geom_text(data = df_p_val_irrad, aes(x = Day, y = disp_height, label = p_disp), size = 4) + 
+  scale_shape_manual(values=c(3, 1)) +
+  labs(color='Condition', shape='Condition') +
+  xlim(0, 45) + 
+  xlab("Days after irradiation") + ylab("Number of cells") +
+  theme_bw() +  # set the background theme
+  theme(panel.grid.minor = element_blank()) # remove the minor lines
+paste0(fig_path, "1_compare_control.pdf") %>% ggsave(height = 3, width = 6, units = "in")
+```
+
+
+## Compare the proportion of iNKT cells with control
+Convert to proportion
+```{r}
+data_facs_all %>% mutate(`CD4SP NKT ratio` = `CD4SP NKT` / `CD4SP`, `DP NKT ratio` = `DP NKT` / `DP`, `DN NKT ratio` = `DN NKT` / `DN`) %>% select(c("Day", "sample", "irradiated", "CD4SP NKT ratio", "DN NKT ratio", "DP NKT ratio")) -> data_facs_all_ratio
+colnames(data_facs_all_ratio) -> cell_types_ratio
+cell_types_ratio[(cell_types_ratio != "Day") & (cell_types_ratio != "sample") & (cell_types_ratio != "irradiated")] -> cell_types_ratio
+data_facs_all_ratio %>% pivot_longer(cols = all_of(cell_types_ratio)) -> data_facs_tidy_all_ratio
+data_facs_tidy_all_ratio %>% mutate(step = str_extract(name, "(DN|DP|CD4SP|CD8SP|Total)")) %>% mutate(nkt = str_detect(name, "NKT")) -> data_facs_tidy_all_ratio
+data_facs_tidy_all_ratio %>% group_by(Day, name, step, nkt, irradiated) %>% summarise(mean_val = mean(value)) %>% ungroup() -> data_facs_tidy_mean_all_ratio
+```
+
+
+t-Test
+```{r}
+data_facs_tidy_all_ratio %>% filter(Day != 0) %>% group_by(Day, name) %>% summarise(p_value = t.test(log(value) ~ irradiated)$p.value) %>% mutate(p_disp = to_disp_pval_v(p_value)) -> df_p_val_ratio
+
+data_facs_tidy_mean_all_ratio %>% group_by(Day, name) %>% summarise(higher_mean = max(mean_val)) %>% right_join(df_p_val_ratio, by = c("Day", "name")) %>% mutate(disp_height = higher_mean * 2) -> df_p_val_ratio
+
+df_p_val_ratio %>% mutate(step = str_extract(name, "(DN|DP|CD4SP|CD8SP|Total)")) -> df_p_val_ratio
+```
+
+```{r}
+data_facs_tidy_all_ratio %>% mutate(irad_plot = case_when(
+    irradiated == TRUE ~ "Irradiated",
+    irradiated == FALSE ~ "Control"
+  ), 
+  step = ifelse(step == 'CD4SP', 'CD4+SP', step)) %>% mutate(step_plot = factor(step, levels=step_order, ordered = TRUE)) -> data_facs_tidy_all_ratio
+
+data_facs_tidy_mean_all_ratio %>% mutate(irad_plot = case_when(
+    irradiated == TRUE ~ "Irradiated",
+    irradiated == FALSE ~ "Control"
+  ),
+  step = ifelse(step == 'CD4SP', 'CD4+SP', step)) %>% mutate(step_plot = factor(step, levels=step_order, ordered = TRUE)) -> data_facs_tidy_mean_all_ratio 
+
+df_p_val_ratio %>% mutate(step = ifelse(step == 'CD4SP', 'CD4+SP', step)) %>% mutate(step_plot = factor(step, levels=step_order, ordered = TRUE)) -> df_p_val_ratio
+```
+
+
+
+```{r}
+data_facs_tidy_all_ratio %>% ggplot(aes(x = Day, y = value)) + 
+  geom_point(aes(color=irad_plot, shape=irad_plot)) + 
+  facet_grid(. ~ step_plot) + 
+  geom_line(data = data_facs_tidy_mean_all_ratio, aes(x=Day, y=mean_val, color=irad_plot)) + 
+  geom_text(data = df_p_val_ratio, aes(x = Day, y = disp_height, label = p_disp)) +
+  scale_y_log10(labels = scales::trans_format("log10", scales::math_format(10^.x)))  +  
+  scale_shape_manual(values=c(3, 1)) +
+  xlim(0, 45) + 
+  labs(color='Condition', shape='Condition') +
+  xlab("Days after irradiation") + ylab("% of iNKT cells in thymocytes") +
+  theme_bw() +  # set the background theme
+  theme(panel.grid.minor = element_blank()) # remove the minor lines
+paste0(fig_path, "2_compare_parent_ratio_nkt.pdf") %>% ggsave(height = 3, width = 6, units = "in")
+```
+
+
+## Compare the number of iNKT cells with control
+t-Test
+
+```{r}
+data_facs_tidy_all %>% filter(name %in% c("CD4SP NKT", "DN NKT", "DP NKT"), Day != 0) %>% group_by(Day, name) %>% summarise(p_value = t.test(log(value) ~ irradiated)$p.value) %>% mutate(p_disp = to_disp_pval_v(p_value)) -> df_p_val_nkt
+
+data_facs_tidy_mean_all %>% group_by(Day, name) %>% summarise(higher_mean = max(mean_val)) %>% right_join(df_p_val_nkt, by = c("Day", "name")) %>% mutate(disp_height = higher_mean * 2) -> df_p_val_nkt
+```
+
+```{r}
+data_facs_tidy_all %>% mutate(step_plot = ifelse(
+  step == "CD4SP", "CD4+SP", step
+)) %>% mutate(step_plot = factor(step_plot, levels=step_order, ordered = TRUE))-> data_facs_tidy_all
+
+data_facs_tidy_mean_all %>% mutate(step_plot = ifelse(
+  step == "CD4SP", "CD4+SP", step
+)) %>% mutate(step_plot = factor(step_plot, levels=step_order, ordered = TRUE)) -> data_facs_tidy_mean_all
+
+df_p_val_nkt %>% mutate(step_plot = case_when(
+    name == "CD4SP NKT" ~ "CD4+SP",
+    name == "DN NKT" ~ "DN",
+    name == "DP NKT" ~ "DP",
+  )) %>% mutate(step_plot = factor(step_plot, levels=step_order, ordered = TRUE)) -> df_p_val_nkt
+```
+
+
+```{r}
+data_facs_tidy_all %>% filter(name %in% c("CD4SP NKT", "DN NKT", "DP NKT")) %>% ggplot(aes(x = Day, y = value)) + geom_point(aes(color=irad_plot, shape=irad_plot)) + scale_y_log10(labels = scales::trans_format("log10", scales::math_format(10^.x)))  + facet_grid(. ~ step_plot) + 
+  geom_line(data = filter(data_facs_tidy_mean_all, name %in% c("CD4SP NKT", "DN NKT", "DP NKT")), aes(x = Day, y = mean_val, color=irad_plot)) + 
+  geom_text(data = df_p_val_nkt, aes(x = Day, y = disp_height, label = p_disp)) +
+  scale_shape_manual(values=c(3, 1)) +
+  xlim(0, 45) + 
+  labs(color='Condition', shape='Condition') +
+  xlab("Days after irradiation") + ylab("Number of iNKT cells") +
+  theme_bw() +  # set the background theme
+  theme(panel.grid.minor = element_blank()) # remove the minor lines
+paste0(fig_path, "3_compare_control_nkt.pdf") %>% ggsave(height = 3, width = 6, units = "in")
+```
+## The dynamics of the total number of thymocytes
+```{r}
+data_facs_tidy_all %>% filter(name == "Total", Day != 0) %>% group_by(Day, name) %>% summarise(p_value = t.test(log(value) ~ irradiated)$p.value) %>% mutate(p_disp = to_disp_pval_v(p_value)) -> df_p_val_total
+data_facs_tidy_mean_all %>% group_by(Day, name) %>% summarise(higher_mean = max(mean_val)) %>% right_join(df_p_val_total, by = c("Day", "name")) %>% mutate(disp_height = higher_mean * 1.7) -> df_p_val_total
+```
+
+
+```{r}
+data_facs_tidy_all %>% filter(name == "Total") %>% ggplot(aes(x = Day, y = value)) + geom_point(aes(color = irad_plot, shape = irad_plot)) + 
+  geom_line(data = filter(data_facs_tidy_mean_all, name == "Total"), aes(x = Day, y = mean_val, color= irad_plot)) +
+  geom_text(data = df_p_val_total, aes(x = Day, y = disp_height, label = p_disp)) +
+  scale_y_log10(labels = scales::trans_format("log10", scales::math_format(10^.x)),  breaks = c(10^7.5, 10^8, 10^8.5), limits = c(10^7, 10^8.6)) +
+  scale_shape_manual(values=c(3, 1)) + 
+  xlab("Days after irradiation") + ylab("Number of total thymocytes") +
+  labs(color='Condition', shape='Condition') +
+  xlim(0, 45) + 
+  theme_bw() +  # set the background theme
+  theme(panel.grid.minor = element_blank()) # remove the minor lines
+
+paste0(fig_path, "s1_compare_control_total.pdf") %>% ggsave(height = 3, width = 4, units = "in")
+```
+
